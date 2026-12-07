@@ -3246,11 +3246,17 @@ def handle_message(event):
     # 放在中文股票搜尋之前，但條件很嚴（要像「…路N號」或「X區X段地號」）才觸發，不會誤撞一般詞/股票名。
     if realestate.looks_like_realestate(original_msg):
         show_loading(getattr(event.source, "user_id", None))   # 先顯示「…」查詢中(此查詢會連地籍/實價，較久)
-        err = False
+        # ★2026-12-05：landmap 掛掉時原本只說「查不到這個地址/地號」害使用者以為自己打錯，默默放棄。
+        # 改成分清楚：ServiceUnavailable=「連不上/5xx/逾時」vs res=None=「真的查無」。
+        unavailable = False
         try:
             res = realestate.query(original_msg)
-        except Exception:
-            res = None; err = True
+        except realestate.ServiceUnavailable as _e:
+            res = None; unavailable = True
+            print(f"[realestate] query 連不上: {_e}")
+        except Exception as _e:
+            res = None; unavailable = True
+            print(f"[realestate] query 未預期例外: {type(_e).__name__}: {str(_e)[:80]}")
         # 段名缺行政區 → 使用者從候選挑
         if isinstance(res, dict) and res.get("type") == "section_picker":
             matches = res.get("matches", [])
@@ -3277,8 +3283,9 @@ def handle_message(event):
             alt, contents = res
             line_bot_api.reply_message(event.reply_token, FlexSendMessage(alt_text=alt[:60], contents=contents))
             return 0
-        if err:
-            msg = "查詢時連線出了點問題 😥 請稍等幾秒再試一次。"
+        if unavailable:
+            msg = ("😥 查詢服務暫時無法使用，請過幾分鐘再試一次。\n"
+                   "（這是系統問題，不是你打錯地址或地號）")
         else:
             msg = ("查不到這個地址／地號 😅 可能原因：\n"
                    "① 打錯或不完整 → 地址例：高雄市鼓山區美術館路187號；地號可直接打「段名+號」讓系統反查\n"
@@ -3308,17 +3315,24 @@ def handle_message(event):
     ######################## 社區名／公寓大廈名（放最後：前面指令都沒中，才試當作名稱查詢）########
     if len(original_msg) >= 2 and not re.match(r'^[A-Za-z0-9#@／/\s]+$', original_msg):
         show_loading(getattr(event.source, "user_id", None), 20)
+        # ★2026-12-05：改掉原本靠 realestate.LAST_ERR 全域變數判斷(多執行緒會互污染)，
+        #   改用 ServiceUnavailable 例外；用例外才能跟著這一筆查詢走、不會被別的查詢蓋掉。
+        unavailable = False
         try:
             res = realestate.name_query(original_msg)
-        except Exception:
-            res = None
+        except realestate.ServiceUnavailable as _e:
+            res = None; unavailable = True
+            print(f"[realestate] name_query 連不上: {_e}")
+        except Exception as _e:
+            res = None; unavailable = True
+            print(f"[realestate] name_query 未預期例外: {type(_e).__name__}: {str(_e)[:80]}")
         if res:
             alt, contents = res
             line_bot_api.reply_message(event.reply_token, FlexSendMessage(alt_text=alt[:60], contents=contents))
             return 0
         # ★查不到有兩種：真的沒這個社區 vs 連不上查詢服務(Cloudflare 擋/逾時)。
         #   後者要誠實講，不能回「我不太懂您的意思」害使用者以為自己打錯。
-        if getattr(realestate, "LAST_ERR", ""):
+        if unavailable:
             line_bot_api.reply_message(event.reply_token, TextSendMessage(
                 text="😥 查詢服務暫時連不上，請稍後再試。\n（若一直這樣請告訴阿生，這是系統問題、不是你打錯）"))
             return 0

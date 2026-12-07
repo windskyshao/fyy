@@ -47,8 +47,16 @@ def _full2half(s):
 # ★2026-09-26：機器人(Render)打阿生地圖一直失敗，而且是靜默的(例外被吞掉→回 None→使用者看到「我不太懂您的意思」)。
 #   查 landmap 的 access.log：9/10 以來 15 天完全沒有任何一筆來自 Render 的請求，
 #   代表請求根本沒到我們的伺服器 → 被擋在 Cloudflare 那一層(機房 IP ＋ 程式預設 User-Agent 最容易被挑戰)。
-#   因此：①帶瀏覽器標頭 ②把真正的錯誤記在 LAST_ERR，呼叫端才能誠實告訴使用者，不再假裝「聽不懂」。
-LAST_ERR = ""
+#   因此帶瀏覽器標頭。
+# ★2026-12-05：改掉原本的 LAST_ERR 全域變數——Render 的 gunicorn 是多執行緒，兩個使用者同時查
+#   會互相覆蓋 LAST_ERR 害訊息串到別人的查詢；而且 _get() 的 None 把「連不上」和「查無」混成一包，
+#   害 app 層分不清。改成：連不上/5xx/非 JSON → raise ServiceUnavailable；404 → None(視為查無)；
+#   正常 200 + JSON → dict。呼叫端若要「失敗也不中斷」(例如周邊實價查不到不影響主要卡片)，自己 try/except。
+
+class ServiceUnavailable(Exception):
+    """landmap/政府網站掛掉、逾時、5xx、Cloudflare 擋、回非 JSON 等『不是使用者打錯』的失敗。"""
+    pass
+
 
 _HDRS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -59,23 +67,34 @@ _HDRS = {
 
 
 def _get(path, _timeout=None, **params):
-    """_timeout：這一支特別慢時可以單獨放寬（周邊實價冷啟要近 10 秒，用預設 12 秒很容易超時）。"""
-    global LAST_ERR
-    LAST_ERR = ""
+    """_timeout：這一支特別慢時可以單獨放寬（周邊實價冷啟要近 10 秒，用預設 12 秒很容易超時）。
+
+    回傳：
+    - 200 + JSON → dict
+    - 404 → None（視為「真的查無」，不是失敗）
+    - 其他（連線失敗 / 逾時 / 5xx / 其他 4xx / 回非 JSON）→ raise ServiceUnavailable
+    """
     url = LANDMAP + path + "?" + urllib.parse.urlencode(params)
     try:
         r = requests.get(url, timeout=(_timeout or TIMEOUT), headers=_HDRS)
     except Exception as e:
-        LAST_ERR = "連線失敗 %s: %s" % (type(e).__name__, str(e)[:60])
+        err = "連線失敗 %s: %s" % (type(e).__name__, str(e)[:60])
+        print("[realestate] " + err + " path=" + path)
+        raise ServiceUnavailable(err)
+    if r.status_code == 404:
         return None
     if r.status_code != 200:
-        LAST_ERR = "HTTP %d" % r.status_code
-        return None
+        err = "HTTP %d" % r.status_code
+        body = (r.text or "")[:200]
+        print("[realestate] " + err + " path=" + path + " body=" + body)
+        raise ServiceUnavailable(err)
     try:
         return r.json()
     except Exception:
-        LAST_ERR = "回應不是 JSON(可能被中間層擋下)"
-        return None
+        err = "回應不是 JSON(可能被中間層擋下)"
+        body = (r.text or "")[:200]
+        print("[realestate] " + err + " path=" + path + " body=" + body)
+        raise ServiceUnavailable(err)
 
 
 def _city_from_name(name):
@@ -439,15 +458,21 @@ def _card(title, lat, lng, city, text, is_land, addr="", lot_guess=False):
     floor = _extract_floor(text)                       # 保留使用者輸入的樓層（地理編碼會丟樓層）
     title_disp = (title + floor) if (floor and "樓" not in title) else title
 
-    # 地號
-    parcel = _get("/api/parcel", lat=lat, lng=lng) or {}
+    # 地號(局部容錯：這段掛了不該整張卡失敗，只是少一欄)
+    try:
+        parcel = _get("/api/parcel", lat=lat, lng=lng) or {}
+    except ServiceUnavailable:
+        parcel = {}
     landno_txt = ""
     if parcel.get("status") == "OK" and parcel.get("sectName"):
         landno_txt = f"{parcel.get('sectName','')}{parcel.get('landNo','')}"
 
-    # 使用分區（luzzone 訪客 API）
+    # 使用分區（luzzone 訪客 API）(同上，局部容錯)
     zone_txt = ""
-    z = _get("/api/luzzone", lat=lat, lng=lng) or {}
+    try:
+        z = _get("/api/luzzone", lat=lat, lng=lng) or {}
+    except ServiceUnavailable:
+        z = {}
     if z.get("status") == "OK" and z.get("zone"):
         zone_txt = z.get("zone") + (f"（{z.get('short')}）" if z.get("short") else "")
 
@@ -464,8 +489,13 @@ def _card(title, lat, lng, city, text, is_land, addr="", lot_guess=False):
             nb_params.update(kind="land", sect=pp[2], landno=pp[3])
     else:
         nb_params.update(kind="bldg", door=(addr or title))
-    nearby = _get("/api/lvr_nearby", _timeout=25, **nb_params) or {}
-    nearby_err = LAST_ERR                      # 取不到時要明講,不能默默少一整段
+    # 周邊實價(局部容錯：這段最吃網路、最容易逾時；掛了要明講但不中斷整張卡)
+    nearby_err = ""
+    try:
+        nearby = _get("/api/lvr_nearby", _timeout=25, **nb_params) or {}
+    except ServiceUnavailable as _e:
+        nearby = {}
+        nearby_err = str(_e)
     items = nearby.get("items") or []
     self_rec = nearby.get("self") or {}
     total = nearby.get("total") or 0
@@ -561,7 +591,10 @@ def _card(title, lat, lng, city, text, is_land, addr="", lot_guess=False):
         s = rep or {}
         subj_com = (s.get("com") or "").strip()
         if not subj_com:
-            subj_com = ((_get("/api/lvr_community", city=city, lat=lat, lng=lng) or {}).get("com") or "").strip()
+            try:
+                subj_com = ((_get("/api/lvr_community", city=city, lat=lat, lng=lng) or {}).get("com") or "").strip()
+            except ServiceUnavailable:
+                subj_com = ""
         if subj_com:
             info.append(_line("社區", subj_com, "#8c4de6"))
     if landno_txt:
