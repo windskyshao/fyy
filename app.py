@@ -20,6 +20,7 @@ import json
 import time
 import place
 import realestate
+import fyy591
 import os
 import uuid
 import base64
@@ -3242,6 +3243,28 @@ def handle_message(event):
         )
         line_bot_api.reply_message(event.reply_token, radar_img)
         return 0
+    ######################## 591 房屋網址（貼 591 連結 → Flex 卡） ########
+    # 放在地址/地號查詢之前：URL 不該被當地址查，而且對命中條件比地址更嚴格(整段 URL 匹配)。
+    if fyy591.extract_591_url(original_msg):
+        show_loading(getattr(event.source, "user_id", None))
+        try:
+            card = fyy591.query(original_msg)
+        except fyy591.FetchError as _e:
+            print(f"[591] fetch 失敗: {_e}")
+            line_bot_api.reply_message(event.reply_token, TextSendMessage(
+                text="😥 這個 591 連結打不開：%s\n可能物件已下架、或 591 暫時連不上，過幾分鐘再試看看。" % str(_e)[:60]))
+            return 0
+        except Exception as _e:
+            print(f"[591] 未預期例外: {type(_e).__name__}: {str(_e)[:80]}")
+            line_bot_api.reply_message(event.reply_token, TextSendMessage(
+                text="😥 這個 591 連結我讀不懂（可能 591 改版了），麻煩告訴阿生一下。"))
+            return 0
+        if card:
+            alt, contents = card
+            line_bot_api.reply_message(event.reply_token,
+                FlexSendMessage(alt_text=alt[:60], contents=contents))
+            return 0
+
     ######################## 房地查詢（直接打地址/地號 → 地籍＋周邊實價）########
     # 放在中文股票搜尋之前，但條件很嚴（要像「…路N號」或「X區X段地號」）才觸發，不會誤撞一般詞/股票名。
     if realestate.looks_like_realestate(original_msg):
