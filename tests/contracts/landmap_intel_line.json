@@ -1,15 +1,21 @@
 {
   "caller": "fyy/app.py _intel_call() → landmap/server/app.py /api/intel/line",
   "request": {"method": "POST", "url": "https://map.windsky-sky.com/api/intel/line"},
+  "headers": {"Content-Type": "application/json", "X-Fyy-Token": "__FYY_SUMMARY_TOKEN__"},
   "bind":  {"json": {"uid": "Utestuser", "action": "bind", "code": "123456", "token": "__FEEDBACK_TOKEN__"}},
   "check": {"json": {"uid": "Utestuser", "action": "check", "token": "__FEEDBACK_TOKEN__"}},
   "add":   {"json": {"uid": "Utestuser", "action": "add", "text": "光華一路100號 成交 3,200萬", "token": "__FEEDBACK_TOKEN__"}},
   "responses": {
-    "ok_bind":   {"status": "OK"},
-    "not_bound": {"status": "NOT_BOUND"},
-    "empty":     {"status": "EMPTY"},
-    "ok_item":   {"status": "OK", "item": {"addr": "高雄市苓雅區光華一路100號", "kind": "sale", "price": 32000000,
-                                            "dealdt": "2026-11", "land_ping": 20, "bld_ping": 45,
-                                            "lat": 22.6098, "lng": 120.3177}}
-  }
+    "ok_bind":    {"status": "OK"},
+    "not_bound":  {"status": "NOT_BOUND"},
+    "locked":     {"status": "LOCKED", "msg": "綁定錯誤太多次，請 10 分鐘後再試。"},
+    "empty":      {"status": "EMPTY"},
+    "ok_item":    {"status": "OK", "item": {"addr": "高雄市苓雅區光華一路100號", "kind": "sale", "price": 32000000,
+                                             "dealdt": "2026-11", "land_ping": 20, "bld_ping": 45,
+                                             "lat": 22.6098, "lng": 120.3177}}
+  },
+  "notes": [
+    "2026-12-09：改走 X-Fyy-Token 標頭（FYY_SUMMARY_TOKEN），body 裡的 token 先繼續帶著，等 landmap 關掉舊權杖後再拿掉。",
+    "LOCKED：landmap 側猜錯綁定碼太多次會回這個；fyy 收到就把 msg 直接回給使用者。"
+  ]
 }

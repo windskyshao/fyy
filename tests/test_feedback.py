@@ -3,9 +3,10 @@
 import base64
 import os
 
-from conftest import ADMIN_UID, FEEDBACK_TOKEN
+from conftest import ADMIN_UID, FEEDBACK_TOKEN, FYY_CALLBACK_TOKEN
 
-H = {'X-Feedback-Token': FEEDBACK_TOKEN}
+H = {'X-Feedback-Token': FEEDBACK_TOKEN}                        # /feedback、/cadastral_fail（桌面版）
+HCB = {'X-Fyy-Callback-Token': FYY_CALLBACK_TOKEN}              # /report_push（landmap → fyy）
 
 
 def _fb(client, ip='1.2.3.4', **body):
@@ -104,14 +105,14 @@ def test_cadastral_fail_bad_base64_still_reports(client, line):
 
 
 def test_report_push_empty_text_is_400(client, db):
-    assert client.post('/report_push', json={'text': '   '}, headers=H).status_code == 400
+    assert client.post('/report_push', json={'text': '   '}, headers=HCB).status_code == 400
     assert db.files == {}
 
 
 def test_report_push_daily_and_watch_are_kept_separately(client, db):
-    client.post('/report_push', json={'text': '每日'}, headers=H)
-    client.post('/report_push', json={'text': '守門員', 'kind': 'watch'}, headers=H)
-    client.post('/report_push', json={'text': '每日新版'}, headers=H)
+    client.post('/report_push', json={'text': '每日'}, headers=HCB)
+    client.post('/report_push', json={'text': '守門員', 'kind': 'watch'}, headers=HCB)
+    client.post('/report_push', json={'text': '每日新版'}, headers=HCB)
     assert sorted(db.files) == ['landmap_daily_report', 'landmap_watch_report']
     import json
     assert json.loads(base64.b64decode(db.files['landmap_daily_report'][0]))['text'] == '每日新版'

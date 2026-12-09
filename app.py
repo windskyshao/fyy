@@ -387,8 +387,23 @@ ADMIN_USER_ID = os.environ.get('ADMIN_USER_ID', 'U60ff9aa248221639d7717bf54d1db6
 # 管理員白名單（集中管理，原本散佈在 5 處硬編碼 UID → 改成一處）
 # 要加新管理員就直接 append tuple，所有管理員指令（用量/檢查/守門員/群發/診斷）會一起生效
 ADMIN_UIDS = (ADMIN_USER_ID,)
-# 🔧 意見回饋端點的簡單權杖；未設定環境變數時不檢查（方便先測，要鎖再設）
+# 🔧 權杖三劍客（★ fyy 是公開 repo，FEEDBACK_TOKEN 包在主程式 exe 裡拆得出來）：
+#   FEEDBACK_TOKEN      只給桌面版用：/feedback、/cadastral_fail
+#                       不能再用在伺服器對伺服器的呼叫（已知會被打包進 exe、可被拆）
+#   FYY_SUMMARY_TOKEN   fyy → landmap 用：_intel_call() 打 /api/intel/line 帶 X-Fyy-Token 標頭
+#                       只在 Render env 和 landmap env，不進 exe、拆不出來
+#   FYY_CALLBACK_TOKEN  landmap → fyy 用：/report_push 認 X-Fyy-Callback-Token 標頭
+#                       只在 Render env 和 landmap env，不進 exe
+#                       沒設一律拒絕（fail-closed），不退回 FEEDBACK_TOKEN
+# 2026-12-09 架構分離：原本 _intel_call / report_push 都共用 FEEDBACK_TOKEN
+# → 改走各自獨立 token，壓縮風險。
 FEEDBACK_TOKEN = os.environ.get('FEEDBACK_TOKEN', '')
+FYY_SUMMARY_TOKEN = os.environ.get('FYY_SUMMARY_TOKEN', '')
+FYY_CALLBACK_TOKEN = os.environ.get('FYY_CALLBACK_TOKEN', '')
+if not FYY_SUMMARY_TOKEN:
+    print('[security] 注意：FYY_SUMMARY_TOKEN 未設，_intel_call 暫時沿用 FEEDBACK_TOKEN（過渡期用，請在 Render env 補設）。')
+if not FYY_CALLBACK_TOKEN:
+    print('[security] 注意：FYY_CALLBACK_TOKEN 未設，/report_push 會一律拒絕（fail-closed）。請在 Render env 設強權杖。')
 
 
 # 🗺 地籍圖處理工具：處理失敗自動回報(一次批次一則 LINE)
@@ -550,10 +565,13 @@ CONTACTS_ADMIN_TOKEN = os.environ.get('CONTACTS_ADMIN_TOKEN', '')               
 def report_push():
     """雲端(landmap)把每日檢查報告推過來存著；你傳「檢查」時機器人直接回這份。
     ★方向很重要：機器人主動打雲端會被 Cloudflare 擋(機房 IP)，但雲端打機器人是通的。
-    權杖沿用 FEEDBACK_TOKEN。存 MongoDB(Render 免費方案會休眠重啟，記憶體會清空)。"""
-    token = request.headers.get('X-Feedback-Token', '') or (request.get_json(silent=True) or {}).get('token', '')
-    # Fail-closed：env 未設或 token 不符都拒絕；避免 Render env 意外被清時三支端點全開放
-    if not FEEDBACK_TOKEN or token != FEEDBACK_TOKEN:
+    權杖：只認 X-Fyy-Callback-Token 標頭對 FYY_CALLBACK_TOKEN，用 hmac.compare_digest 比對。
+    **不退回 FEEDBACK_TOKEN**（FEEDBACK_TOKEN 包在公開 exe 裡拆得出來，不能再用於伺服器對伺服器）。
+    存 MongoDB(Render 免費方案會休眠重啟，記憶體會清空)。"""
+    import hmac as _hmac
+    token = request.headers.get('X-Fyy-Callback-Token', '')
+    # Fail-closed：FYY_CALLBACK_TOKEN 沒設一律拒絕，避免 Render env 被清時端點全開放
+    if not FYY_CALLBACK_TOKEN or not token or not _hmac.compare_digest(token, FYY_CALLBACK_TOKEN):
         return ('forbidden', 403)
     d = request.get_json(silent=True) or {}
     text = (d.get('text') or '').strip()
@@ -1240,6 +1258,8 @@ def cron_bot_health():
     # 診斷 env 設定狀態（只回 bool，不洩漏 token 值）；供快速確認 Render 環境變數有無被意外清掉
     out['env_set'] = {
         'FEEDBACK_TOKEN': bool(FEEDBACK_TOKEN),
+        'FYY_SUMMARY_TOKEN': bool(FYY_SUMMARY_TOKEN),                            # fyy → landmap，沒設時 _intel_call 會 fallback 到 FEEDBACK_TOKEN
+        'FYY_CALLBACK_TOKEN': bool(FYY_CALLBACK_TOKEN),                          # landmap → fyy，沒設時 /report_push 一律拒
         'CONTACTS_DL_TOKEN': bool(os.environ.get('CONTACTS_DL_TOKEN', '')),      # True=env 有設；False=會退回程式碼預設值(弱)
         'CONTACTS_ADMIN_TOKEN': bool(CONTACTS_ADMIN_TOKEN),
         'CHANNEL_ACCESS_TOKEN': bool(access_token),
@@ -1278,19 +1298,9 @@ def cron_oil_debug():
         import traceback
         return f"Error: {e}\n\n{traceback.format_exc()}", 500
 
-@app.route('/register_me/<user_id>')
-def register_me(user_id):
-    """手動註冊現有用戶（用於已追蹤但未記錄的用戶）。需 FEEDBACK_TOKEN 驗證以免被人塞假 user_id。"""
-    # 加 token 驗證：原本無任何檢查，任何人可塞假 user_id 讓 cron 推播失敗吃 LINE 額度
-    token = request.headers.get('X-Feedback-Token', '') or request.args.get('token', '')
-    if not FEEDBACK_TOKEN or token != FEEDBACK_TOKEN:
-        return ('forbidden', 403)
-    try:
-        mongodb.save_follower(user_id)
-        count = len(mongodb.get_all_followers())
-        return f"OK, registered {user_id}, total followers={count}", 200
-    except Exception as e:
-        return f"Error: {e}", 500
+# 2026-12-09 /register_me 拿掉：
+#   原本是 GET 把權杖放網址（會留在瀏覽器紀錄和 Render log），本身就不安全。
+#   加好友時 FollowEvent 已經會自動 save_follower；真要補登再做標頭帶權杖的 POST。
 
 
 #這段主要在畫k線圖
@@ -1802,8 +1812,12 @@ _INTEL_MONEY_RE = re.compile(r"\d[\d,，\.]*\s*(億|萬)")
 
 
 def _intel_call(body, timeout=60):
+    # 2026-12-09 權杖改走獨立 token + 標頭：
+    #   ① 標頭 X-Fyy-Token: FYY_SUMMARY_TOKEN（未設過渡期沿用 FEEDBACK_TOKEN）
+    #   ② body 裡的 token 先繼續帶著（landmap 關掉舊權杖後再拿掉）
+    _summary_token = FYY_SUMMARY_TOKEN or FEEDBACK_TOKEN
     body = dict(body, token=FEEDBACK_TOKEN)
-    h = dict(realestate._HDRS, **{"Content-Type": "application/json"})
+    h = dict(realestate._HDRS, **{"Content-Type": "application/json", "X-Fyy-Token": _summary_token})
     _action = body.get("action", "?")
     try:
         r = requests.post("https://map.windsky-sky.com/api/intel/line", data=json.dumps(body), headers=h, timeout=timeout)
@@ -1917,8 +1931,15 @@ def handle_message(event):
                 r = _intel_call({"uid": uid, "action": "bind", "code": _bm.group(1)}, timeout=20)
             except Exception as e:
                 r = {"status": "ERROR", "msg": str(e)[:60]}
-            txt = ("✅ 綁定好了！\n以後在 LINE 群組看到成交消息，長按「轉傳」給我（文字或截圖都可以），"
-                   "就會自動存進阿生地圖「📣 最新行情情報」，只有你看得到。") if r.get("status") == "OK" else ("綁定失敗：" + (r.get("msg") or "請稍後再試"))
+            _st = r.get("status")
+            if _st == "OK":
+                txt = ("✅ 綁定好了！\n以後在 LINE 群組看到成交消息，長按「轉傳」給我（文字或截圖都可以），"
+                       "就會自動存進阿生地圖「📣 最新行情情報」，只有你看得到。")
+            elif _st == "LOCKED":
+                # landmap 綁定碼猜錯太多次會回 LOCKED，msg 由 landmap 決定文字（如「請稍後再試」+ 冷卻時間），直接轉給使用者
+                txt = r.get("msg") or "綁定暫時被鎖定，請稍後再試。"
+            else:
+                txt = "綁定失敗：" + (r.get("msg") or "請稍後再試")
             # 用 _safe_reply_push:Render 剛睡醒時 reply_token 可能已過期,此時改用 push 送,
             # 讓使用者一定看得到結果(推播量很少,只在成功/失敗各一則)。
             _safe_reply_push(uid, event.reply_token, txt)

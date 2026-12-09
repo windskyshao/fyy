@@ -21,6 +21,8 @@ TEST_ENV = {
     'CHANNEL_ACCESS_TOKEN': 'test-access-token',
     'CHANNEL_SECRET': 'test-channel-secret',
     'FEEDBACK_TOKEN': 'test-feedback-token',
+    'FYY_SUMMARY_TOKEN': 'test-fyy-summary-token',
+    'FYY_CALLBACK_TOKEN': 'test-fyy-callback-token',
     'CONTACTS_DL_TOKEN': 'test-contacts-dl-token',
     'CONTACTS_ADMIN_TOKEN': 'test-contacts-admin-token',
     'ADMIN_USER_ID': 'Uadmin',
@@ -39,13 +41,18 @@ import mongodb  # noqa: E402
 
 ADMIN_UID = TEST_ENV['ADMIN_USER_ID']
 FEEDBACK_TOKEN = TEST_ENV['FEEDBACK_TOKEN']
+FYY_SUMMARY_TOKEN = TEST_ENV['FYY_SUMMARY_TOKEN']
+FYY_CALLBACK_TOKEN = TEST_ENV['FYY_CALLBACK_TOKEN']
 
 
 def load_contract(name):
     """讀 tests/contracts 的介面範例，把權杖佔位字換成測試用權杖。"""
     with open(os.path.join(CONTRACTS, name), encoding='utf-8') as f:
         raw = f.read()
-    return json.loads(raw.replace('__FEEDBACK_TOKEN__', FEEDBACK_TOKEN))
+    return json.loads(raw
+                     .replace('__FEEDBACK_TOKEN__', FEEDBACK_TOKEN)
+                     .replace('__FYY_SUMMARY_TOKEN__', FYY_SUMMARY_TOKEN)
+                     .replace('__FYY_CALLBACK_TOKEN__', FYY_CALLBACK_TOKEN))
 
 
 # ───────────────────────── 假的 LINE ─────────────────────────
@@ -197,6 +204,8 @@ def clean_state(monkeypatch, tmp_path):
     """每個測試都從乾淨的狀態開始；截圖等檔案寫到暫存資料夾，不弄髒 repo。"""
     monkeypatch.setattr(bot, 'CHART_DIR', str(tmp_path))
     monkeypatch.setattr(bot, 'FEEDBACK_TOKEN', FEEDBACK_TOKEN)
+    monkeypatch.setattr(bot, 'FYY_SUMMARY_TOKEN', FYY_SUMMARY_TOKEN)
+    monkeypatch.setattr(bot, 'FYY_CALLBACK_TOKEN', FYY_CALLBACK_TOKEN)
     monkeypatch.setattr(bot, 'CONTACTS_DL_TOKEN', TEST_ENV['CONTACTS_DL_TOKEN'])
     monkeypatch.setattr(bot, 'CONTACTS_ADMIN_TOKEN', TEST_ENV['CONTACTS_ADMIN_TOKEN'])
     bot._FB_HITS.clear()

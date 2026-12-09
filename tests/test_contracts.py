@@ -2,6 +2,11 @@
 """介面範例測試：拿 tests/contracts 裡「其他程式實際會送的請求」來打 fyy。
 
 這裡失敗＝fyy 跟阿生地圖 / 地籍便民系統講不通了。要改格式請先改範例，兩邊一起對。
+
+2026-12-09 權杖分離：
+- /feedback、/cadastral_fail 用 FEEDBACK_TOKEN（桌面版）
+- /report_push 用 FYY_CALLBACK_TOKEN（landmap→fyy）
+下面把兩群分開測，各自檢查 env 沒設時都要 fail-closed 拒絕。
 """
 import base64
 import json
@@ -11,8 +16,11 @@ import pytest
 
 from conftest import ADMIN_UID, load_contract
 
-INBOUND = ['feedback_desktop.json', 'feedback_landmap.json', 'report_push_daily.json',
-           'report_push_watch.json', 'cadastral_fail.json']
+# 用 FEEDBACK_TOKEN 驗證的端點（桌面版送上來的）
+INBOUND_FEEDBACK_TOKEN = ['feedback_desktop.json', 'feedback_landmap.json', 'cadastral_fail.json']
+# 用 FYY_CALLBACK_TOKEN 驗證的端點（landmap → fyy 的 server-to-server）
+INBOUND_CALLBACK_TOKEN = ['report_push_daily.json', 'report_push_watch.json']
+INBOUND = INBOUND_FEEDBACK_TOKEN + INBOUND_CALLBACK_TOKEN
 
 
 @pytest.mark.parametrize('name', INBOUND)
@@ -45,16 +53,20 @@ def test_inbound_sample_needs_token(name, client, line, db):
     """同一則請求，權杖錯就一律拒絕，而且什麼都不做。"""
     c = load_contract(name)
     body = dict(c['json'], token='wrong')
-    r = client.open(c['path'], method=c['method'],
-                    headers=dict(c['headers'], **{'X-Feedback-Token': 'wrong'}),
+    # 把範例裡的任一權杖標頭都換成錯的，模擬壞 token 的情境
+    bad_headers = dict(c['headers'])
+    for k in ('X-Feedback-Token', 'X-Fyy-Callback-Token'):
+        if k in bad_headers:
+            bad_headers[k] = 'wrong'
+    r = client.open(c['path'], method=c['method'], headers=bad_headers,
                     data=json.dumps(body).encode('utf-8'))
     assert r.status_code == 403
     assert line.pushes == [] and db.files == {}
 
 
-@pytest.mark.parametrize('name', INBOUND)
-def test_inbound_sample_refused_when_server_token_unset(name, client, line, db, monkeypatch):
-    """主機沒設 FEEDBACK_TOKEN 時要全部拒絕(fail-closed)，不能變成不檢查。"""
+@pytest.mark.parametrize('name', INBOUND_FEEDBACK_TOKEN)
+def test_feedback_token_endpoints_refused_when_unset(name, client, line, db, monkeypatch):
+    """桌面版端點：主機沒設 FEEDBACK_TOKEN 時要拒絕(fail-closed)。"""
     import app as bot
     monkeypatch.setattr(bot, 'FEEDBACK_TOKEN', '')
     c = load_contract(name)
@@ -63,6 +75,36 @@ def test_inbound_sample_refused_when_server_token_unset(name, client, line, db, 
     r = client.open(c['path'], method=c['method'], headers=headers, data=json.dumps(body).encode('utf-8'))
     assert r.status_code == 403
     assert line.pushes == [] and db.files == {}
+
+
+@pytest.mark.parametrize('name', INBOUND_CALLBACK_TOKEN)
+def test_callback_token_endpoints_refused_when_unset(name, client, line, db, monkeypatch):
+    """landmap→fyy 端點：主機沒設 FYY_CALLBACK_TOKEN 時要拒絕(fail-closed)，不退回 FEEDBACK_TOKEN。"""
+    import app as bot
+    monkeypatch.setattr(bot, 'FYY_CALLBACK_TOKEN', '')
+    c = load_contract(name)
+    r = client.open(c['path'], method=c['method'], headers=c['headers'],
+                    data=json.dumps(c['json']).encode('utf-8'))
+    assert r.status_code == 403
+    assert db.files == {}
+
+
+@pytest.mark.parametrize('name', INBOUND_CALLBACK_TOKEN)
+def test_callback_token_endpoints_dont_fallback_to_feedback_token(name, client, line, db, monkeypatch):
+    """/report_push 不能退回 FEEDBACK_TOKEN：帶 FEEDBACK_TOKEN 的舊標頭會被拒。"""
+    import app as bot
+    # 清掉 FYY_CALLBACK_TOKEN，確認帶 FEEDBACK_TOKEN 的舊呼叫方式一樣被擋
+    monkeypatch.setattr(bot, 'FYY_CALLBACK_TOKEN', '')
+    from conftest import FEEDBACK_TOKEN
+    c = load_contract(name)
+    bad_headers = dict(c['headers'])
+    bad_headers.pop('X-Fyy-Callback-Token', None)
+    bad_headers['X-Feedback-Token'] = FEEDBACK_TOKEN
+    body = dict(c['json'], token=FEEDBACK_TOKEN)
+    r = client.open(c['path'], method=c['method'], headers=bad_headers,
+                    data=json.dumps(body).encode('utf-8'))
+    assert r.status_code == 403
+    assert db.files == {}
 
 
 def test_report_then_admin_reads_it_back(client, say, line):

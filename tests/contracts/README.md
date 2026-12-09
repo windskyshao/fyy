@@ -4,7 +4,13 @@
 照對方程式碼抄下來的。`tests/test_contracts.py` 會逐一拿來打 fyy。
 
 **要改介面格式時**：先改這裡的範例，再改 fyy；另一邊的對話拿同一份範例去對。
-範例裡的 `__FEEDBACK_TOKEN__` 是佔位字，測試時換成測試用權杖，真的權杖不放進 repo。
+範例裡的佔位字（測試時各自替換，真的權杖不放進 repo）：
+- `__FEEDBACK_TOKEN__` — 桌面版用的 `FEEDBACK_TOKEN`，只給 `/feedback`、`/cadastral_fail` 用。
+- `__FYY_SUMMARY_TOKEN__` — fyy → landmap 用的 `FYY_SUMMARY_TOKEN`（`X-Fyy-Token` 標頭）。
+- `__FYY_CALLBACK_TOKEN__` — landmap → fyy 用的 `FYY_CALLBACK_TOKEN`（`X-Fyy-Callback-Token` 標頭）。
+
+> 2026-12-09 安全性分工：fyy 是**公開** repo，`FEEDBACK_TOKEN` 包在桌面版 exe 裡拆得出來，
+> 所以伺服器對伺服器的呼叫**不能再用它**；兩個 FYY_* 權杖都只放在 Render / landmap 環境變數，不打包進任何發佈物。
 
 | 檔案 | 誰送的 | 來源程式碼 |
 |---|---|---|
