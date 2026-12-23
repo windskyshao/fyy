@@ -2,7 +2,9 @@
 """通訊錄下載權限：阿生地圖登入＋公司同事驗證；舊共用權杖只在過渡期有效。
 
 請求的樣子對應 landreg-desktop/main.py 的 _contacts_headers()：
-  X-Landmap-Session = 阿生地圖登入憑證，X-Contacts-Token = 舊共用權杖(過渡期)
+  X-Landmap-Ticket = 阿生地圖發的短效通行證(12-23 起，只能問是不是同事、1 小時作廢)
+  X-Landmap-Session = 阿生地圖完整登入憑證(舊版桌面，過渡期到 LANDMAP_SESSION_LEGACY_UNTIL)
+  X-Contacts-Token = 舊共用權杖(過渡期)
 阿生地圖的回應樣子在 tests/contracts/landmap_auth_company.json。
 """
 import base64
@@ -91,6 +93,65 @@ def test_staff_result_cached_for_10_minutes(client, stored, landmap, legacy_clos
     bot._CO_CACHE.update({k: (ok, how, t - 601) for k, (ok, how, t) in bot._CO_CACHE.items()})
     assert client.get('/contacts/download', headers=SESSION).status_code == 200
     assert len(net.calls_to(COMPANY_URL)) == 2
+
+
+# ── ★12-23 短效通行證(桌面版新版送 X-Landmap-Ticket，不再交出完整登入憑證) ──
+TICKET = {'X-Landmap-Ticket': 'lmt_abc'}
+
+
+@pytest.fixture
+def session_legacy_closed(monkeypatch):
+    monkeypatch.setattr(bot, 'LANDMAP_SESSION_LEGACY_UNTIL', '2000-01-01')
+
+
+@pytest.mark.parametrize('kind', ['member', 'admin'])
+def test_staff_ticket_downloads_file_and_is_sent_as_header_not_cookie(kind, client, stored, landmap, legacy_closed, net):
+    landmap(kind)
+    r = client.get('/contacts/download', headers=TICKET)
+    assert r.status_code == 200 and r.data == XLSX
+    call = net.calls_to(COMPANY_URL)[0]
+    assert call['headers']['X-Landmap-Ticket'] == 'lmt_abc'
+    assert not call.get('cookies')                       # 通行證不當登入 cookie 用
+
+
+def test_non_staff_ticket_is_403(client, stored, landmap, legacy_closed):
+    landmap('not_staff')
+    assert client.get('/contacts/download', headers=TICKET).get_json() == {'status': 'NOT_STAFF'}
+
+
+def test_expired_ticket_is_401(client, stored, landmap, legacy_closed):
+    landmap('not_logged_in')
+    r = client.get('/contacts/download', headers=TICKET)
+    assert r.status_code == 401 and r.get_json() == {'status': 'LOGIN_REQUIRED'}
+
+
+def test_ticket_preferred_over_session_when_both_sent(client, stored, landmap, legacy_closed, net):
+    landmap('member')
+    assert client.get('/contacts/download', headers=dict(TICKET, **SESSION)).status_code == 200
+    call = net.calls_to(COMPANY_URL)[0]
+    assert call['headers'].get('X-Landmap-Ticket') == 'lmt_abc' and not call.get('cookies')
+
+
+def test_full_session_refused_after_transition(client, stored, landmap, legacy_closed, session_legacy_closed, net):
+    """過渡期一過，舊版桌面送來的完整登入憑證直接不收(連問都不去問阿生地圖)"""
+    landmap('member')
+    r = client.get('/contacts/download', headers=SESSION)
+    assert r.status_code == 401
+    assert net.calls_to(COMPANY_URL) == []
+
+
+def test_ticket_and_session_cached_separately(client, stored, landmap, legacy_closed, net):
+    landmap('member')
+    client.get('/contacts/download', headers={'X-Landmap-Ticket': 'same'})
+    client.get('/contacts/download', headers={'X-Landmap-Session': 'same'})
+    assert len(net.calls_to(COMPANY_URL)) == 2
+
+
+def test_tokens_compared_in_constant_time():
+    src = open(bot.__file__, encoding='utf-8').read()
+    assert 'token != FEEDBACK_TOKEN' not in src
+    assert 'token != CONTACTS_ADMIN_TOKEN' not in src
+    assert 'token == CONTACTS_DL_TOKEN' not in src
 
 
 # ── 阿生地圖連不上 ──

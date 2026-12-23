@@ -24,3 +24,7 @@
 
 通訊錄三個端點(`/contacts/download`、`/meta`、`/upload`)的請求只有標頭沒有內容，
 直接寫在 `tests/test_contacts.py`，對應 `landreg-desktop/main.py` 的 `_contacts_headers()`。
+
+> 2026-12-23 資安：桌面版改送 `X-Landmap-Ticket`(阿生地圖 `POST /api/auth/fyy_ticket` 發的短效通行證，
+> 只能拿去問 `/api/auth/company`、1 小時作廢)；fyy 問阿生地圖時把它放在 `X-Landmap-Ticket` 標頭(不當 cookie)。
+> 舊版桌面送的 `X-Landmap-Session`(完整登入憑證)只收到 `LANDMAP_SESSION_LEGACY_UNTIL`(預設 2027-02-28)。**不要改回去送/收完整登入憑證。**

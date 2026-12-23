@@ -413,7 +413,7 @@ def cadastral_fail():
     d = request.get_json(silent=True) or {}
     token = request.headers.get('X-Feedback-Token', '') or d.get('token', '')
     # Fail-closed：env 未設或 token 不符都拒絕；避免 Render env 意外被清時三支端點全開放
-    if not FEEDBACK_TOKEN or token != FEEDBACK_TOKEN:
+    if not _tok_eq(token, FEEDBACK_TOKEN):
         return ('forbidden', 403)
     items = (d.get('items') or [])[:20]
     if not items:
@@ -490,7 +490,7 @@ def feedback():
 
     # 1) 權杖驗證（擋亂打）；未設定 FEEDBACK_TOKEN 時不檢查
     # Fail-closed：env 未設或 token 不符都拒絕；避免 Render env 意外被清時三支端點全開放
-    if not FEEDBACK_TOKEN or token != FEEDBACK_TOKEN:
+    if not _tok_eq(token, FEEDBACK_TOKEN):
         return ('forbidden', 403)
     if not ADMIN_USER_ID:
         return ('admin not set', 500)
@@ -593,21 +593,35 @@ def report_push():
 # 🔒 通訊錄只給公司同事：用阿生地圖 Google 登入確認身分(會員管理設為富住通成員，或姓名對得上員工清冊)。
 #    共用權杖包在公開 exe 裡拆得出來→只在過渡期接受，到 CONTACTS_LEGACY_UNTIL(台北日期)為止。
 CONTACTS_LEGACY_UNTIL = os.environ.get('CONTACTS_LEGACY_UNTIL', '2026-11-15')
+# ★12-23 資安：桌面版改送「短效通行證」(X-Landmap-Ticket，只能問是不是同事、1 小時作廢)。
+#   舊版桌面還會送完整的阿生地圖登入憑證(X-Landmap-Session)→ 只在過渡期收，到這天(台北日期)為止。
+LANDMAP_SESSION_LEGACY_UNTIL = os.environ.get('LANDMAP_SESSION_LEGACY_UNTIL', '2027-02-28')
 LANDMAP_BASE = 'https://map.windsky-sky.com'
-_CO_CACHE = {}          # sha256(session) → (ok, how, 時間)
+_CO_CACHE = {}          # sha256(通行證或登入憑證) → (ok, how, 時間)
 
 
-def _landmap_company(sess):
-    """回 (ok, how)。how：LOGIN_REQUIRED / NOT_STAFF / member / staff / admin / ERROR"""
+def _tok_eq(a, b):
+    """★12-23 權杖比對用固定時間比較(不讓人從回應快慢一個字一個字猜)"""
+    import hmac as _hm
+    return bool(a) and bool(b) and _hm.compare_digest(str(a).encode(), str(b).encode())
+
+
+def _landmap_company(sess, kind='session'):
+    """回 (ok, how)。how：LOGIN_REQUIRED / NOT_STAFF / member / staff / admin / ERROR
+    kind='ticket'：桌面版給的短效通行證(放標頭 X-Landmap-Ticket)；'session'：舊版桌面的完整登入憑證(過渡期)"""
     import hashlib
-    k = hashlib.sha256(sess.encode()).hexdigest()
+    k = hashlib.sha256((kind + ':' + sess).encode()).hexdigest()
     hit = _CO_CACHE.get(k)
     if hit and time.time() - hit[2] < 600:
         return hit[0], hit[1]
     try:
-        r = requests.get(LANDMAP_BASE + '/api/auth/company', timeout=15, cookies={'session': sess},
-                         headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                                                '(KHTML, like Gecko) Chrome/141.0 Safari/537.36 fyy-contacts'})
+        _h = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                            '(KHTML, like Gecko) Chrome/141.0 Safari/537.36 fyy-contacts'}
+        if kind == 'ticket':
+            _h['X-Landmap-Ticket'] = sess
+            r = requests.get(LANDMAP_BASE + '/api/auth/company', timeout=15, headers=_h)
+        else:
+            r = requests.get(LANDMAP_BASE + '/api/auth/company', timeout=15, cookies={'session': sess}, headers=_h)
         if r.status_code == 401:
             res = (False, 'LOGIN_REQUIRED')
         else:
@@ -626,9 +640,18 @@ def _landmap_company(sess):
 
 def _contacts_auth():
     """回 None＝放行；否則回 (body, status) 給 Flask"""
+    import datetime as _dt
+    today = (_dt.datetime.utcnow() + _dt.timedelta(hours=8)).strftime('%Y-%m-%d')
+    ticket = request.headers.get('X-Landmap-Ticket', '')
     sess = request.headers.get('X-Landmap-Session', '')
-    if sess:
-        ok, how = _landmap_company(sess)
+    if ticket:
+        cred, kind = ticket, 'ticket'
+    elif sess and today <= LANDMAP_SESSION_LEGACY_UNTIL:
+        cred, kind = sess, 'session'
+    else:
+        cred, kind = '', ''
+    if cred:
+        ok, how = _landmap_company(cred, kind)
         if ok:
             return None
         if how == 'NOT_STAFF':
@@ -636,9 +659,7 @@ def _contacts_auth():
     else:
         how = ''
     token = request.headers.get('X-Contacts-Token', '') or request.args.get('token', '')
-    import datetime as _dt
-    today = (_dt.datetime.utcnow() + _dt.timedelta(hours=8)).strftime('%Y-%m-%d')
-    if CONTACTS_DL_TOKEN and token == CONTACTS_DL_TOKEN and today <= CONTACTS_LEGACY_UNTIL:
+    if _tok_eq(token, CONTACTS_DL_TOKEN) and today <= CONTACTS_LEGACY_UNTIL:
         return None      # 過渡期：阿生地圖連不上時也還能靠舊權杖
     if how == 'ERROR':
         return ({'status': 'ERROR'}, 503)
@@ -673,7 +694,7 @@ def contacts_download():
 def contacts_upload():
     """管理者上傳通訊錄(multipart file 欄位)。需強 token CONTACTS_ADMIN_TOKEN(只有管理者電腦有)。"""
     token = request.headers.get('X-Contacts-Admin-Token', '') or request.form.get('token', '')
-    if not CONTACTS_ADMIN_TOKEN or token != CONTACTS_ADMIN_TOKEN:
+    if not _tok_eq(token, CONTACTS_ADMIN_TOKEN):
         return ('forbidden', 403)
     fileobj = request.files.get('file')
     if not fileobj or not fileobj.filename:
