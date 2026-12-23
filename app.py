@@ -597,7 +597,7 @@ CONTACTS_LEGACY_UNTIL = os.environ.get('CONTACTS_LEGACY_UNTIL', '2026-11-15')
 #   舊版桌面還會送完整的阿生地圖登入憑證(X-Landmap-Session)→ 只在過渡期收，到這天(台北日期)為止。
 LANDMAP_SESSION_LEGACY_UNTIL = os.environ.get('LANDMAP_SESSION_LEGACY_UNTIL', '2027-02-28')
 LANDMAP_BASE = 'https://map.windsky-sky.com'
-_CO_CACHE = {}          # sha256(通行證或登入憑證) → (ok, how, 時間)
+_CO_CACHE = {}          # sha256(通行證或登入憑證) → (ok, how, 時間, 記到幾點)
 
 
 def _tok_eq(a, b):
@@ -612,8 +612,8 @@ def _landmap_company(sess, kind='session'):
     import hashlib
     k = hashlib.sha256((kind + ':' + sess).encode()).hexdigest()
     hit = _CO_CACHE.get(k)
-    _ttl = 300 if kind == 'ticket' else 600   # ★12-23 通行證只記 5 分鐘(停用/作廢要很快生效)
-    if hit and time.time() - hit[2] < _ttl:
+    # ★12-23 通行證最多記 5 分鐘、而且不超過它作廢的時間(阿生地圖回 ticket_ttl＝還剩幾秒)；舊的完整登入記 10 分鐘
+    if hit and time.time() < hit[3]:
         return hit[0], hit[1]
     try:
         _h = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -634,9 +634,18 @@ def _landmap_company(sess, kind='session'):
         if kind != 'ticket' and hit and hit[0] and time.time() - hit[2] < 7 * 86400:
             return True, hit[1]
         return False, 'ERROR'
+    now = time.time()
+    keep = 600
+    if kind == 'ticket':
+        keep = 300
+        if res[0]:   # ★12-23 Dot：快取不能比通行證活得久；阿生地圖沒說剩幾秒(不該發生)→ 只記 60 秒
+            try:
+                keep = min(300, max(0, int(j.get('ticket_ttl'))))
+            except (TypeError, ValueError):
+                keep = 60
     if len(_CO_CACHE) > 2000:
         _CO_CACHE.clear()
-    _CO_CACHE[k] = (res[0], res[1], time.time())
+    _CO_CACHE[k] = (res[0], res[1], now, now + keep)
     return res
 
 

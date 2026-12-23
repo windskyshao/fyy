@@ -47,6 +47,11 @@ def legacy_closed(monkeypatch):
     monkeypatch.setattr(bot, 'CONTACTS_LEGACY_UNTIL', '2000-01-01')
 
 
+def _age(sec):
+    """假裝過了 sec 秒：快取裡的「確認時間」和「記到幾點」一起往前撥"""
+    bot._CO_CACHE.update({k: (ok, how, t - sec, until - sec) for k, (ok, how, t, until) in bot._CO_CACHE.items()})
+
+
 # ── 阿生地圖登入 ──
 @pytest.mark.parametrize('kind', ['member', 'admin'])
 def test_staff_session_downloads_file(kind, client, stored, landmap, legacy_closed, net):
@@ -90,7 +95,7 @@ def test_staff_result_cached_for_10_minutes(client, stored, landmap, legacy_clos
     for _ in range(3):
         assert client.get('/contacts/download', headers=SESSION).status_code == 200
     assert len(net.calls_to(COMPANY_URL)) == 1
-    bot._CO_CACHE.update({k: (ok, how, t - 601) for k, (ok, how, t) in bot._CO_CACHE.items()})
+    _age(601)
     assert client.get('/contacts/download', headers=SESSION).status_code == 200
     assert len(net.calls_to(COMPANY_URL)) == 2
 
@@ -151,18 +156,51 @@ def test_ticket_no_7_day_fallback_when_landmap_down(client, stored, landmap, net
     """Dot 12-23：臨時通行證 1 小時作廢，阿生地圖連不上時不可以靠「以前確認過」放行(舊完整登入才有 7 天備援)"""
     landmap('member')
     assert client.get('/contacts/download', headers=TICKET).status_code == 200
-    bot._CO_CACHE.update({k: (ok, how, t - 3600) for k, (ok, how, t) in bot._CO_CACHE.items()})
+    _age(3600)
     net.add(COMPANY_URL, requests.exceptions.ConnectionError('down'))
     assert client.get('/contacts/download', headers=TICKET).status_code == 503
 
 
 def test_ticket_cache_only_5_minutes(client, stored, landmap, legacy_closed, net):
-    landmap('member')
+    landmap('member_ticket')
     assert client.get('/contacts/download', headers=TICKET).status_code == 200
-    bot._CO_CACHE.update({k: (ok, how, t - 301) for k, (ok, how, t) in bot._CO_CACHE.items()})
+    _age(301)
     assert client.get('/contacts/download', headers=TICKET).status_code == 200
     assert len(net.calls_to(COMPANY_URL)) == 2      # 超過 5 分鐘就重問阿生地圖(停用帳號很快生效)
 
+
+def test_ticket_cache_never_outlives_ticket(client, stored, landmap, legacy_closed, net):
+    """Dot 12-23：通行證只剩 40 秒 → 快取最多記 40 秒(不能作廢後還多認幾分鐘)"""
+    net.add(COMPANY_URL, FakeResponse(200, dict(load_contract('landmap_auth_company.json')['responses']['member_ticket']['json'], ticket_ttl=40)))
+    assert client.get('/contacts/download', headers=TICKET).status_code == 200
+    _age(39)
+    assert client.get('/contacts/download', headers=TICKET).status_code == 200
+    assert len(net.calls_to(COMPANY_URL)) == 1      # 還沒到期：用記住的
+    _age(2)
+    client.get('/contacts/download', headers=TICKET)
+    assert len(net.calls_to(COMPANY_URL)) == 2      # 過了通行證的到期時間：一定重問
+
+
+def test_ticket_long_life_still_capped_5_minutes(client, stored, landmap, legacy_closed, net):
+    landmap('member_ticket')                        # 範例：還剩 3540 秒
+    client.get('/contacts/download', headers=TICKET)
+    _age(299)
+    client.get('/contacts/download', headers=TICKET)
+    assert len(net.calls_to(COMPANY_URL)) == 1
+    _age(2)
+    client.get('/contacts/download', headers=TICKET)
+    assert len(net.calls_to(COMPANY_URL)) == 2
+
+
+def test_ticket_without_ttl_only_cached_60_seconds(client, stored, landmap, legacy_closed, net):
+    landmap('member')                               # 沒附 ticket_ttl(不該發生)→ 保守只記 60 秒
+    client.get('/contacts/download', headers=TICKET)
+    _age(59)
+    client.get('/contacts/download', headers=TICKET)
+    assert len(net.calls_to(COMPANY_URL)) == 1
+    _age(2)
+    client.get('/contacts/download', headers=TICKET)
+    assert len(net.calls_to(COMPANY_URL)) == 2
 
 def test_tokens_compared_in_constant_time():
     src = open(bot.__file__, encoding='utf-8').read()
@@ -183,7 +221,7 @@ def test_landmap_down_but_verified_within_7_days_still_allowed(client, stored, l
     landmap('member')
     assert client.get('/contacts/download', headers=SESSION).status_code == 200
     # 三天後阿生地圖掛了
-    bot._CO_CACHE.update({k: (ok, how, t - 3 * 86400) for k, (ok, how, t) in bot._CO_CACHE.items()})
+    _age(3 * 86400)
     net.add(COMPANY_URL, requests.exceptions.ConnectionError('down'))
     assert client.get('/contacts/download', headers=SESSION).status_code == 200
 
@@ -191,7 +229,7 @@ def test_landmap_down_but_verified_within_7_days_still_allowed(client, stored, l
 def test_landmap_down_and_verified_more_than_7_days_ago_is_503(client, stored, landmap, net, legacy_closed):
     landmap('member')
     assert client.get('/contacts/download', headers=SESSION).status_code == 200
-    bot._CO_CACHE.update({k: (ok, how, t - 8 * 86400) for k, (ok, how, t) in bot._CO_CACHE.items()})
+    _age(8 * 86400)
     net.add(COMPANY_URL, requests.exceptions.ConnectionError('down'))
     assert client.get('/contacts/download', headers=SESSION).status_code == 503
 
