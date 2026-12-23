@@ -612,7 +612,8 @@ def _landmap_company(sess, kind='session'):
     import hashlib
     k = hashlib.sha256((kind + ':' + sess).encode()).hexdigest()
     hit = _CO_CACHE.get(k)
-    if hit and time.time() - hit[2] < 600:
+    _ttl = 300 if kind == 'ticket' else 600   # ★12-23 通行證只記 5 分鐘(停用/作廢要很快生效)
+    if hit and time.time() - hit[2] < _ttl:
         return hit[0], hit[1]
     try:
         _h = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -629,7 +630,8 @@ def _landmap_company(sess, kind='session'):
             res = (True, j.get('how') or 'staff') if j.get('ok') else (False, 'NOT_STAFF')
     except Exception as e:
         print(f'[contacts] 阿生地圖驗證失敗: {e}')
-        if hit and hit[0] and time.time() - hit[2] < 7 * 86400:   # 阿生地圖暫時掛掉：7 天內確認過是同事的照樣放行
+        # 阿生地圖暫時掛掉：7 天內確認過是同事的照樣放行。★12-23 只限舊的完整登入；臨時通行證 1 小時就作廢，不可以靠舊紀錄放行
+        if kind != 'ticket' and hit and hit[0] and time.time() - hit[2] < 7 * 86400:
             return True, hit[1]
         return False, 'ERROR'
     if len(_CO_CACHE) > 2000:

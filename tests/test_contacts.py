@@ -147,6 +147,23 @@ def test_ticket_and_session_cached_separately(client, stored, landmap, legacy_cl
     assert len(net.calls_to(COMPANY_URL)) == 2
 
 
+def test_ticket_no_7_day_fallback_when_landmap_down(client, stored, landmap, net, legacy_closed):
+    """Dot 12-23：臨時通行證 1 小時作廢，阿生地圖連不上時不可以靠「以前確認過」放行(舊完整登入才有 7 天備援)"""
+    landmap('member')
+    assert client.get('/contacts/download', headers=TICKET).status_code == 200
+    bot._CO_CACHE.update({k: (ok, how, t - 3600) for k, (ok, how, t) in bot._CO_CACHE.items()})
+    net.add(COMPANY_URL, requests.exceptions.ConnectionError('down'))
+    assert client.get('/contacts/download', headers=TICKET).status_code == 503
+
+
+def test_ticket_cache_only_5_minutes(client, stored, landmap, legacy_closed, net):
+    landmap('member')
+    assert client.get('/contacts/download', headers=TICKET).status_code == 200
+    bot._CO_CACHE.update({k: (ok, how, t - 301) for k, (ok, how, t) in bot._CO_CACHE.items()})
+    assert client.get('/contacts/download', headers=TICKET).status_code == 200
+    assert len(net.calls_to(COMPANY_URL)) == 2      # 超過 5 分鐘就重問阿生地圖(停用帳號很快生效)
+
+
 def test_tokens_compared_in_constant_time():
     src = open(bot.__file__, encoding='utf-8').read()
     assert 'token != FEEDBACK_TOKEN' not in src
